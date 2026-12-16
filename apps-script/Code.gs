@@ -80,6 +80,7 @@ function doPost(e) {
     if (req.action === 'data') return out_({ ok: true, data: getData_() });
     if (req.action === 'saveFlags') return out_({ ok: true, flags: saveFlags_(req) });
     if (req.action === 'reallocate') return out_({ ok: true, result: reallocate_(req) });
+    if (req.action === 'sweep') return out_({ ok: true, result: sweep_(req) });
     if (req.action === 'saveDraft') return out_({ ok: true, drafts: saveDraft_(req) });
     if (req.action === 'publish') return out_({ ok: true, result: publish_(req) });
     return out_({ ok: false, error: 'unknown action' });
@@ -425,6 +426,58 @@ function reallocate_(req) {
       throw new Error('The sheet did not keep the change in ' + bad.join(' and ') + '. Is that cell open for editing in the sheet? Check the Change Log tab.');
     }
     log_(ss, 'Reallocate ' + line, changes.join(' | ') + (req.note ? ' | note: ' + req.note : ''));
+    return changes;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Year-end close-out: moves what's left in December's line of a drawdown bucket into
+ * December's Cash line (Savings), per person. The bucket line goes towards zero and Cash goes up.
+ */
+function sweep_(req) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const ss = SpreadsheetApp.getActive();
+    const sh = ss.getSheetByName('Budgets');
+    const y = Number(req.y), line = String(req.line), sec = String(req.section);
+    const bi = budgetIndex_(sh);
+    const plan = [];
+    (req.items || []).forEach(function (it) {
+      const amt = Math.round(Number(it.amount) * 100) / 100;
+      if (!(amt > 0)) return;
+      const per = String(it.person);
+      const rd = bi.idx[y + '-12|' + line + '|' + sec + '|' + per];
+      const rc = bi.idx[y + '-12|Cash|Savings|' + per];
+      if (!rd || !rc) throw new Error('No December ' + (rd ? 'Cash' : line) + ' row found for ' + per + ' in ' + y + '.');
+      [rd, rc].forEach(function (r) {
+        const f = sh.getRange(r, 4).getFormula();
+        if (f && !SIMPLE_SUM.test(f)) throw new Error('Row ' + r + ' holds a formula that is more than simple sums, so nothing was changed.');
+      });
+      plan.push({ per: per, amt: amt, rd: rd, rc: rc });
+    });
+    if (!plan.length) throw new Error('Nothing to move.');
+    const changes = [];
+    plan.forEach(function (p) {
+      const cd = sh.getRange(p.rd, 4), cc = sh.getRange(p.rc, 4);
+      p.od = Number(cd.getValue()) || 0; p.oc = Number(cc.getValue()) || 0;
+      addTo_(cd, p.amt);
+      addTo_(cc, p.amt);
+      changes.push(p.per + ': Dec ' + line + ' ' + p.od + ' -> ' + (p.od + p.amt) + ', Dec Cash ' + p.oc + ' -> ' + (p.oc + p.amt));
+    });
+    SpreadsheetApp.flush();
+    const bad = [];
+    plan.forEach(function (p) {
+      if (Math.abs((Number(sh.getRange(p.rd, 4).getValue()) || 0) - (p.od + p.amt)) > 0.005) bad.push('row ' + p.rd);
+      if (Math.abs((Number(sh.getRange(p.rc, 4).getValue()) || 0) - (p.oc + p.amt)) > 0.005) bad.push('row ' + p.rc);
+    });
+    if (bad.length) {
+      log_(ss, 'Close out ' + line + ' NOT CONFIRMED', 'Expected changes missing in ' + bad.join(', ') + '. ' + changes.join(' | '));
+      throw new Error('The sheet did not keep the change in ' + bad.join(' and ') + '. Is that cell open for editing in the sheet? Check the Change Log tab.');
+    }
+    log_(ss, 'Close out ' + line + ' to Cash', changes.join(' | '));
     return changes;
   } finally {
     lock.releaseLock();

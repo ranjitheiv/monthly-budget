@@ -507,7 +507,7 @@ function reconcile_(req) {
     const v = sh.getRange(5, 1, Math.max(last - 4, 1), 25).getValues();
     const res = {};
     people.forEach(function (p) {
-      res[p] = { person: p, income: 0, expenses: 0, investments: 0, travel: 0, other: 0, rows: [], existing: null };
+      res[p] = { person: p, income: 0, expenses: 0, investments: 0, travel: 0, other: 0, otherCash: 0, rows: [], existing: null };
     });
     let lastSavRow = 4;
     v.forEach(function (r, i) {
@@ -520,6 +520,7 @@ function reconcile_(req) {
         const o = res[String(r[24]).trim()], cat = String(r[23]).trim(), a = num_(r[22]);
         if (cat === 'Cash') {
           if (String(r[21]).trim().indexOf('Savings (') === 0) o.rows.push({ row: row, value: a });
+          else o.otherCash += a || 0;
         } else if (cat === 'Investments') o.investments += a || 0;
         else if (cat === 'Travel') o.travel += a || 0;
         else o.other += a || 0;
@@ -527,7 +528,8 @@ function reconcile_(req) {
     });
     people.forEach(function (p) {
       const o = res[p];
-      o.total = Math.round(o.income + o.expenses + o.investments + o.travel + o.other);
+      // Same test as the Yearly Tracker 'Check' row: income + expenses + savings rows - cash must come to zero.
+      o.total = Math.round(o.income + o.expenses + o.investments + o.travel + o.other - o.otherCash);
       o.existing = o.rows.length ? o.rows[0].value : null;
       o.extraRows = Math.max(o.rows.length - 1, 0);
     });

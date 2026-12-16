@@ -81,6 +81,7 @@ function doPost(e) {
     if (req.action === 'saveFlags') return out_({ ok: true, flags: saveFlags_(req) });
     if (req.action === 'reallocate') return out_({ ok: true, result: reallocate_(req) });
     if (req.action === 'sweep') return out_({ ok: true, result: sweep_(req) });
+    if (req.action === 'reconcile') return out_({ ok: true, result: reconcile_(req) });
     if (req.action === 'saveDraft') return out_({ ok: true, drafts: saveDraft_(req) });
     if (req.action === 'publish') return out_({ ok: true, result: publish_(req) });
     return out_({ ok: false, error: 'unknown action' });
@@ -479,6 +480,88 @@ function sweep_(req) {
     }
     log_(ss, 'Close out ' + line + ' to Cash', changes.join(' | '));
     return changes;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ---------- Reconcile a month: the "Savings (Income - {Expenses + Investments})" Cash rows ---------- */
+
+const SAVINGS_LABEL = 'Savings (Income - {Expenses + Investments})';
+
+/**
+ * For one calendar month and each person: income + expenses + every non-Cash savings row
+ * (investments, travel), all as signed in the sheet, rounded to whole dollars.
+ * With dryRun it only reports; otherwise it writes the Cash row (updating it if it exists).
+ */
+function reconcile_(req) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const ss = SpreadsheetApp.getActive();
+    const tz = ss.getSpreadsheetTimeZone();
+    const sh = ss.getSheetByName('Transactions');
+    const y = Number(req.y), m = Number(req.m), ym = y + '-' + ('0' + m).slice(-2);
+    const people = (req.persons || []).map(String);
+    const last = sh.getLastRow();
+    const v = sh.getRange(5, 1, Math.max(last - 4, 1), 25).getValues();
+    const res = {};
+    people.forEach(function (p) {
+      res[p] = { person: p, income: 0, expenses: 0, investments: 0, travel: 0, other: 0, rows: [], existing: null };
+    });
+    let lastSavRow = 4;
+    v.forEach(function (r, i) {
+      const row = i + 5;
+      const de = date_(r[3], tz), di = date_(r[12], tz), ds = date_(r[20], tz);
+      if (ds) lastSavRow = row;
+      if (de && de.slice(0, 7) === ym && res[String(r[8]).trim()]) res[String(r[8]).trim()].expenses += num_(r[6]) || 0;
+      if (di && di.slice(0, 7) === ym && res[String(r[16]).trim()]) res[String(r[16]).trim()].income += num_(r[14]) || 0;
+      if (ds && ds.slice(0, 7) === ym && res[String(r[24]).trim()]) {
+        const o = res[String(r[24]).trim()], cat = String(r[23]).trim(), a = num_(r[22]);
+        if (cat === 'Cash') {
+          if (String(r[21]).trim().indexOf('Savings (') === 0) o.rows.push({ row: row, value: a });
+        } else if (cat === 'Investments') o.investments += a || 0;
+        else if (cat === 'Travel') o.travel += a || 0;
+        else o.other += a || 0;
+      }
+    });
+    people.forEach(function (p) {
+      const o = res[p];
+      o.total = Math.round(o.income + o.expenses + o.investments + o.travel + o.other);
+      o.existing = o.rows.length ? o.rows[0].value : null;
+      o.extraRows = Math.max(o.rows.length - 1, 0);
+    });
+    if (req.dryRun) return { month: ym, people: people.map(function (p) { return res[p]; }) };
+
+    // Write: update the existing Cash row, or add one dated the 1st after the last savings row.
+    const changes = [];
+    let next = lastSavRow + 1;
+    people.forEach(function (p) {
+      const o = res[p];
+      if (o.rows.length) {
+        const c = sh.getRange(o.rows[0].row, 23);
+        if (c.getFormula()) throw new Error('Row ' + o.rows[0].row + ' holds a formula, so it was left alone.');
+        c.setValue(o.total);
+        o.wrote = o.rows[0].row;
+        changes.push(p + ': row ' + o.wrote + ' ' + (o.existing === null ? '(blank)' : o.existing) + ' -> ' + o.total);
+      } else {
+        const r = next++;
+        sh.getRange(r, 21, 1, 5).setValues([[Utilities.parseDate(ym + '-01', tz, 'yyyy-MM-dd'), SAVINGS_LABEL, o.total, 'Cash', p]]);
+        // FY and Month (S:T) are lookup formulas; copy them down if this row doesn't have them yet.
+        if (!sh.getRange(r, 19).getFormula() && r > 5) sh.getRange(r - 1, 19, 1, 2).copyTo(sh.getRange(r, 19, 1, 2));
+        if (r > 5) sh.getRange(r - 1, 21, 1, 5).copyTo(sh.getRange(r, 21, 1, 5), { formatOnly: true });
+        o.wrote = r;
+        changes.push(p + ': new row ' + r + ' -> ' + o.total);
+      }
+    });
+    SpreadsheetApp.flush();
+    const bad = people.filter(function (p) { return Math.abs((num_(sh.getRange(res[p].wrote, 23).getValue()) || 0) - res[p].total) > 0.005; });
+    if (bad.length) {
+      log_(ss, 'Reconcile ' + ym + ' NOT CONFIRMED', changes.join(' | '));
+      throw new Error('The sheet did not keep the change for ' + bad.join(' and ') + '. Is that cell open for editing? Check the Change Log tab.');
+    }
+    log_(ss, 'Reconcile ' + ym, changes.join(' | '));
+    return { month: ym, people: people.map(function (p) { return res[p]; }) };
   } finally {
     lock.releaseLock();
   }

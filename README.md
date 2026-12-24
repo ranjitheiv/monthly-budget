@@ -40,6 +40,10 @@ It reads each change back before saying it worked, and records it in the Change 
 
 After changing `Code.gs` later: **Deploy > Manage deployments > Edit > Version: New version > Deploy**. The URL stays the same.
 
+## Phone and laptop
+
+It is one page with two layouts. Up to 700px wide it uses the phone layout: slimmer header, sections collapsed, and next year's budget one month at a time. Numbers and buttons come from the same functions, so a change to a figure shows on both.
+
 ## Turning on emails
 
 1. In the Apps Script editor, choose `turnOnEmails` in the function list and press **Run**. Approve the permissions. A test email goes to you only.

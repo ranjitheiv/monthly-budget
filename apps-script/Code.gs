@@ -1192,8 +1192,10 @@ function dailyEmails() {
   if (d > dim - 2) return; // too late in the month for a summary to help
   const kind = d >= dim - 6 ? 'week' : d >= Math.floor(dim / 2) + 1 ? 'half' : '';
   if (!kind) return;
+  const f = facts_(ss, tz, y, m, today);
+  if (!f.b) return; // no budget published for this month yet, so nothing can be over
   sendOnce_(props, kind + '_' + today.slice(0, 7), function () {
-    const f = facts_(ss, tz, y, m, today), e = progressEmail_(f, kind);
+    const e = progressEmail_(f, kind);
     send_(s['summary emails to'], e.subject, e.html);
   });
 }
